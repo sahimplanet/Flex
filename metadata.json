@@ -1,6 +1,6 @@
 {
-  "name": "Vora",
-  "description": "Social media app for visual posts, shorts, creator collaborations, privacy-controlled feeds, and creator monetization backed by Supabase.",
+  "name": "Flex",
+  "description": "Social media app with an X-style timeline, creator collaborations, privacy-controlled posts, and creator monetization backed by Firebase.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

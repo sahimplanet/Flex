@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Vora"
+rootProject.name = "Flex"
 
 include(":app")

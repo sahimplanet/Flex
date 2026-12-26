@@ -20,8 +20,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.pager.VerticalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -48,7 +46,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -62,6 +59,12 @@ import com.example.ui.components.PostMediaImage
 import com.example.ui.components.VersionFooter
 import com.example.ui.theme.VoraCyan
 
+/**
+ * X (Twitter) style scrolling timeline feed:
+ * - Clean sticky top bar: + (top-left upload button), Flex wordmark + Search (top-right)
+ * - Two-tab underline switcher: Home (For You) | Following
+ * - Smooth vertical LazyColumn of X-style post cards with inline media & horizontal actions
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FeedScreen(
@@ -102,15 +105,96 @@ fun FeedScreen(
     else visible
   }
 
-  Box(
+  Column(
     modifier = modifier
       .fillMaxSize()
-      .background(Color.Black),
+      .background(MaterialTheme.colorScheme.background)
+      .windowInsetsPadding(WindowInsets.statusBars),
   ) {
+    // Clean X-style top bar with + strictly at top-left corner
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 8.dp, vertical = 6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      IconButton(
+        onClick = onAddPostClick,
+        modifier = Modifier
+          .clip(CircleShape)
+          .background(MaterialTheme.colorScheme.surfaceVariant)
+          .testTag("top_left_add_post_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Add,
+          contentDescription = "Create post",
+          tint = MaterialTheme.colorScheme.onBackground,
+          modifier = Modifier.size(26.dp),
+        )
+      }
+
+      Text(
+        text = "Flex",
+        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+        color = MaterialTheme.colorScheme.onBackground,
+      )
+
+      IconButton(
+        onClick = onSearchClick,
+        modifier = Modifier.testTag("feed_search_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Search,
+          contentDescription = "Search posts and creators",
+          tint = MaterialTheme.colorScheme.onBackground,
+          modifier = Modifier.size(24.dp),
+        )
+      }
+    }
+
+    // X-style full-width tab strip: Home | Following
+    Row(modifier = Modifier.fillMaxWidth()) {
+      TimelineTab(
+        label = "Home",
+        selected = !isFollowingFeed,
+        testTag = "top_tab_home",
+        onClick = { onToggleFeedTab(false) },
+        modifier = Modifier.weight(1f),
+      )
+      TimelineTab(
+        label = "Following",
+        selected = isFollowingFeed,
+        testTag = "top_tab_following",
+        onClick = { onToggleFeedTab(true) },
+        modifier = Modifier.weight(1f),
+      )
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+    if (!isSignedIn) {
+      Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = Modifier
+          .fillMaxWidth()
+          .clickable(onClick = onOpenAuth)
+          .testTag("guest_signin_banner"),
+      ) {
+        Text(
+          text = "Viewing public timeline · Tap here to sign in with Google",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.onSecondaryContainer,
+          textAlign = TextAlign.Center,
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+        )
+      }
+    }
+
     if (filteredPosts.isEmpty()) {
       Column(
         modifier = Modifier
-          .fillMaxSize()
+          .weight(1f)
+          .fillMaxWidth()
           .padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -118,128 +202,48 @@ fun FeedScreen(
         Icon(
           imageVector = Icons.Rounded.Explore,
           contentDescription = "Empty feed",
-          tint = Color.White.copy(alpha = 0.6f),
-          modifier = Modifier.size(56.dp),
+          tint = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.size(52.dp),
         )
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-          text = "No posts to show yet",
+          text = "No posts yet",
           style = MaterialTheme.typography.titleLarge,
-          color = Color.White,
+          color = MaterialTheme.colorScheme.onBackground,
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-          text = "Follow creators or tap + at the top left to share your first post.",
+          text = "Tap + at the top left to share your first Flex post.",
           style = MaterialTheme.typography.bodyMedium,
-          color = Color.White.copy(alpha = 0.72f),
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
           textAlign = TextAlign.Center,
         )
-        Spacer(modifier = Modifier.height(24.dp))
-        VersionFooter(lightOnDark = true)
+        Spacer(modifier = Modifier.height(20.dp))
+        VersionFooter()
       }
     } else {
-      val pagerState = rememberPagerState(pageCount = { filteredPosts.size })
-      VerticalPager(
-        state = pagerState,
+      LazyColumn(
         modifier = Modifier
-          .fillMaxSize()
-          .testTag("feed_vertical_pager"),
-      ) { page ->
-        val post = filteredPosts[page]
-        PostFeedCard(
-          post = post,
-          onLike = { onLike(post.id) },
-          onComment = { onComment(post.id) },
-          onBookmark = { onBookmark(post.id) },
-          onShare = { onShare(post.id) },
-          onRepost = { onRepost(post.id) },
-          onFollow = { onFollow(post.authorId) },
-          onAuthorClick = { onAuthorClick(post.authorId) },
-        )
-      }
-    }
-
-    // Top overlay navigation bar: + (top-left), Following | Home (center), Search (top-right)
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .windowInsetsPadding(WindowInsets.statusBars)
-        .padding(horizontal = 10.dp, vertical = 8.dp)
-        .align(Alignment.TopCenter),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-      // Plus icon strictly at top-left corner per user request
-      IconButton(
-        onClick = onAddPostClick,
-        modifier = Modifier
-          .clip(CircleShape)
-          .background(Color.Black.copy(alpha = 0.35f))
-          .testTag("top_left_add_post_button"),
+          .weight(1f)
+          .fillMaxWidth()
+          .testTag("feed_timeline_list"),
       ) {
-        Icon(
-          imageVector = Icons.Rounded.Add,
-          contentDescription = "Create post",
-          tint = Color.White,
-          modifier = Modifier.size(28.dp),
-        )
-      }
-
-      // Following | Home switch tabs
-      Row(
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        FeedTabPill(
-          label = "Following",
-          selected = isFollowingFeed,
-          testTag = "top_tab_following",
-          onClick = { onToggleFeedTab(true) },
-        )
-        FeedTabPill(
-          label = "Home",
-          selected = !isFollowingFeed,
-          testTag = "top_tab_home",
-          onClick = { onToggleFeedTab(false) },
-        )
-      }
-
-      // Search icon matching Image 1 top-right
-      IconButton(
-        onClick = onSearchClick,
-        modifier = Modifier
-          .clip(CircleShape)
-          .background(Color.Black.copy(alpha = 0.35f))
-          .testTag("feed_search_button"),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.Search,
-          contentDescription = "Search posts and creators",
-          tint = Color.White,
-          modifier = Modifier.size(26.dp),
-        )
-      }
-    }
-
-    // Subtle guest indicator chip under top-left if browsing logged out
-    if (!isSignedIn) {
-      Surface(
-        shape = RoundedCornerShape(50),
-        color = Color.Black.copy(alpha = 0.45f),
-        modifier = Modifier
-          .align(Alignment.TopCenter)
-          .windowInsetsPadding(WindowInsets.statusBars)
-          .padding(top = 60.dp)
-          .clip(RoundedCornerShape(50))
-          .clickable(onClick = onOpenAuth)
-          .testTag("guest_signin_banner"),
-      ) {
-        Text(
-          text = "Viewing mode · Tap to Sign up / Log in",
-          style = MaterialTheme.typography.labelSmall,
-          color = Color.White.copy(alpha = 0.92f),
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-        )
+        items(filteredPosts, key = { it.id }) { post ->
+          PostFeedCard(
+            post = post,
+            onLike = { onLike(post.id) },
+            onComment = { onComment(post.id) },
+            onBookmark = { onBookmark(post.id) },
+            onShare = { onShare(post.id) },
+            onRepost = { onRepost(post.id) },
+            onFollow = { onFollow(post.authorId) },
+            onAuthorClick = { onAuthorClick(post.authorId) },
+          )
+        }
+        item {
+          Spacer(modifier = Modifier.height(8.dp))
+          VersionFooter()
+        }
       }
     }
   }
@@ -260,7 +264,7 @@ fun FeedScreen(
           .padding(horizontal = 16.dp),
       ) {
         Text(
-          text = "Comments (${comments.size})",
+          text = "Replies (${comments.size})",
           style = MaterialTheme.typography.titleLarge,
           color = MaterialTheme.colorScheme.onSurface,
         )
@@ -273,7 +277,7 @@ fun FeedScreen(
             contentAlignment = Alignment.Center,
           ) {
             Text(
-              text = "Be the first to start the conversation.",
+              text = "No replies yet. Start the thread!",
               style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -319,7 +323,7 @@ fun FeedScreen(
           OutlinedTextField(
             value = commentDraft,
             onValueChange = { commentDraft = it },
-            placeholder = { Text("Add a comment…") },
+            placeholder = { Text("Post your reply") },
             singleLine = true,
             shape = RoundedCornerShape(50),
             modifier = Modifier
@@ -337,7 +341,7 @@ fun FeedScreen(
           ) {
             Icon(
               imageVector = Icons.AutoMirrored.Rounded.Send,
-              contentDescription = "Send comment",
+              contentDescription = "Send reply",
               tint = VoraCyan,
             )
           }
@@ -371,7 +375,7 @@ fun FeedScreen(
         OutlinedTextField(
           value = searchQuery,
           onValueChange = onSearchQueryChange,
-          placeholder = { Text("Search posts, @creators, collab tags") },
+          placeholder = { Text("Search Flex posts, @creators, collabs") },
           leadingIcon = { Icon(Icons.Rounded.Search, null) },
           trailingIcon = {
             if (searchQuery.isNotEmpty()) {
@@ -438,17 +442,17 @@ fun FeedScreen(
 }
 
 @Composable
-private fun FeedTabPill(
+private fun TimelineTab(
   label: String,
   selected: Boolean,
   testTag: String,
   onClick: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   Column(
-    modifier = Modifier
-      .clip(RoundedCornerShape(50))
+    modifier = modifier
       .clickable(onClick = onClick)
-      .padding(horizontal = 8.dp, vertical = 10.dp)
+      .padding(top = 12.dp)
       .testTag(testTag),
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
@@ -457,15 +461,16 @@ private fun FeedTabPill(
       style = MaterialTheme.typography.titleMedium.copy(
         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
       ),
-      color = if (selected) Color.White else Color.White.copy(alpha = 0.7f),
+      color = if (selected) MaterialTheme.colorScheme.onBackground
+      else MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    Spacer(modifier = Modifier.height(3.dp))
+    Spacer(modifier = Modifier.height(10.dp))
     Box(
       modifier = Modifier
-        .width(if (selected) 24.dp else 0.dp)
-        .height(2.5.dp)
+        .width(58.dp)
+        .height(3.dp)
         .clip(RoundedCornerShape(50))
-        .background(Color.White),
+        .background(if (selected) VoraCyan else MaterialTheme.colorScheme.background),
     )
   }
 }
