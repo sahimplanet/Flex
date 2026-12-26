@@ -1,6 +1,5 @@
 package com.example.data.repository
 
-import com.example.core.PasswordHasher
 import com.example.data.local.BlockedUserEntity
 import com.example.data.local.CollabInviteEntity
 import com.example.data.local.CommentEntity
@@ -12,7 +11,6 @@ import com.example.data.local.TransactionEntity
 import com.example.data.local.UserEntity
 import com.example.data.local.VoraDao
 import com.example.data.model.AudiencePrivacy
-import com.example.data.model.AuthResult
 import com.example.data.model.CollabInvite
 import com.example.data.model.CommentItem
 import com.example.data.model.InboxActivity
@@ -21,24 +19,35 @@ import com.example.data.model.PostKind
 import com.example.data.model.ThemeMode
 import com.example.data.model.UserProfile
 import com.example.data.model.WalletTransaction
-import com.example.data.remote.SupabaseClient
+import com.example.data.remote.OperationType
+import com.example.data.remote.handleFirestoreError
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
 class VoraRepository(
   private val dao: VoraDao,
   private val prefs: ThemePreferences,
-  private val supabase: SupabaseClient,
+  private val db: FirebaseFirestore,
 ) {
-  val isSupabaseConfigured: Boolean get() = supabase.isConfigured
+  private val auth get() = Firebase.auth
 
   val themeMode: Flow<ThemeMode> = prefs.themeMode
-  val sessionUserId: Flow<String?> = prefs.sessionUserId
 
   val currentUser: Flow<UserProfile?> = prefs.sessionUserId.flatMapLatest { id ->
     if (id.isNullOrBlank()) flowOf(null)
@@ -124,181 +133,241 @@ class VoraRepository(
       }
     }
 
+  private fun requireUserId(): String =
+    auth.currentUser?.uid
+      ?: throw IllegalStateException("Please sign in with Google before writing to Firestore.")
+
   suspend fun ensureSeeded() {
     dao.insertUsersIfMissing(SeedData.initialCreators)
     dao.insertPostsIfMissing(SeedData.initialPosts)
     dao.insertCommentsIfMissing(SeedData.initialComments)
     dao.insertCollabInvitesIfMissing(SeedData.initialCollabInvites)
     dao.insertInboxIfMissing(SeedData.initialInbox)
-    if (supabase.isConfigured) {
-      supabase.fetchPublicPosts().onSuccess { remotePosts ->
-        remotePosts.forEach { p ->
-          dao.upsertPost(p.toEntity())
+    syncPublicPostsFromFirestore()
+  }
+
+  fun observePublicPostsRemote(): Flow<Unit> =
+    db.collection("posts")
+      .whereEqualTo("privacy", "anyone")
+      .snapshots()
+      .map { snapshot ->
+        snapshot.documents.forEach { doc ->
+          doc.toPostEntity()?.let { entity -> dao.upsertPost(entity) }
         }
       }
+      .catch { error ->
+        val firestoreError = generateSequence(error) { it.cause }
+          .filterIsInstance<FirebaseFirestoreException>()
+          .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        handleFirestoreError(firestoreError ?: error, OperationType.LIST, "posts")
+      }
+
+  suspend fun syncPublicPostsFromFirestore() {
+    try {
+      val snapshot = db.collection("posts")
+        .whereEqualTo("privacy", "anyone")
+        .get()
+        .await()
+      snapshot.documents.forEach { doc ->
+        doc.toPostEntity()?.let { dao.upsertPost(it) }
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.LIST, "posts")
     }
+  }
+
+  suspend fun syncAuthenticatedUser(firebaseUser: FirebaseUser): Result<UserProfile> {
+    val uid = firebaseUser.uid
+    val docPath = "users/$uid"
+    return try {
+      val docRef = db.collection("users").document(uid)
+      val snap = docRef.get().await()
+      val baseName = firebaseUser.displayName?.takeIf { it.isNotBlank() }
+        ?: firebaseUser.email?.substringBefore("@")
+        ?: "Flex Creator"
+      val baseHandle = (firebaseUser.email?.substringBefore("@") ?: baseName)
+        .lowercase()
+        .replace(Regex("[^a-z0-9_]"), "")
+        .ifBlank { "creator_${uid.take(6).lowercase()}" }
+
+      val entity = if (snap.exists()) {
+        val data = snap.data.orEmpty()
+        UserEntity(
+          id = uid,
+          displayName = (data["displayName"] as? String)?.ifBlank { baseName } ?: baseName,
+          username = (data["username"] as? String)?.ifBlank { baseHandle } ?: baseHandle,
+          email = (data["email"] as? String) ?: firebaseUser.email.orEmpty(),
+          bioDescription = (data["bioDescription"] as? String).orEmpty(),
+          bioDetails = (data["bioDetails"] as? String).orEmpty(),
+          website = (data["website"] as? String).orEmpty(),
+          location = (data["location"] as? String).orEmpty(),
+          statusText = (data["statusText"] as? String).orEmpty(),
+          isVerified = (data["verified"] as? Boolean) ?: false,
+          followingCount = (data["followingCount"] as? Number)?.toInt() ?: 0,
+          followersCount = (data["followersCount"] as? Number)?.toInt() ?: 0,
+          likesCount = (data["likesCount"] as? Number)?.toInt() ?: 0,
+          bannerUri = "res:img_profile_banner",
+          balance = (data["balance"] as? Number)?.toDouble() ?: 0.0,
+          earnedTotal = (data["earnedTotal"] as? Number)?.toDouble() ?: 0.0,
+          salesTotal = (data["salesTotal"] as? Number)?.toDouble() ?: 0.0,
+        )
+      } else {
+        val createPayload = mapOf(
+          "userId" to uid,
+          "displayName" to baseName.take(80),
+          "username" to baseHandle.take(40),
+          "email" to firebaseUser.email.orEmpty().take(160),
+          "bioDescription" to "Creator on Flex",
+          "bioDetails" to "Open for collaborations",
+          "website" to "flex.social/@$baseHandle".take(160),
+          "location" to "",
+          "statusText" to "Just joined",
+          "verified" to false,
+          "followingCount" to 0,
+          "followersCount" to 0,
+          "likesCount" to 0,
+          "balance" to 0.0,
+          "earnedTotal" to 0.0,
+          "salesTotal" to 0.0,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        docRef.set(createPayload).await()
+        UserEntity(
+          id = uid,
+          displayName = baseName,
+          username = baseHandle,
+          email = firebaseUser.email.orEmpty(),
+          bioDescription = "Creator on Flex",
+          bioDetails = "Open for collaborations",
+          website = "flex.social/@$baseHandle",
+          statusText = "Just joined",
+          bannerUri = "res:img_profile_banner",
+        )
+      }
+
+      dao.upsertUser(entity)
+      prefs.saveSession(uid, null)
+      syncUserPrivateCollections(uid)
+      Result.success(entity.toDomain())
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, docPath)
+      Result.failure(e)
+    }
+  }
+
+  private suspend fun syncUserPrivateCollections(uid: String) {
+    try {
+      val txSnap = db.collection("users").document(uid).collection("transactions").get().await()
+      txSnap.documents.forEach { doc ->
+        val d = doc.data ?: return@forEach
+        dao.insertTransaction(
+          TransactionEntity(
+            id = doc.id,
+            userId = uid,
+            type = (d["type"] as? String) ?: "add_funds",
+            title = (d["title"] as? String) ?: "Transaction",
+            amount = (d["amount"] as? Number)?.toDouble() ?: 0.0,
+            createdAtMillis = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+              ?.toDate()?.time ?: System.currentTimeMillis(),
+          )
+        )
+      }
+
+      val blockedSnap = db.collection("users").document(uid).collection("blockedUsers").get().await()
+      blockedSnap.documents.forEach { doc ->
+        val d = doc.data ?: return@forEach
+        dao.blockUser(
+          BlockedUserEntity(
+            blockedUserId = (d["blockedUserId"] as? String) ?: doc.id,
+            blockedUsername = (d["blockedUsername"] as? String) ?: "user",
+            blockedDisplayName = (d["blockedDisplayName"] as? String) ?: "Blocked user",
+          )
+        )
+      }
+
+      val inboxSnap = db.collection("users").document(uid).collection("inbox").get().await()
+      inboxSnap.documents.forEach { doc ->
+        val d = doc.data ?: return@forEach
+        dao.insertInbox(
+          InboxEntity(
+            id = doc.id,
+            title = (d["title"] as? String) ?: "",
+            subtitle = (d["subtitle"] as? String) ?: "",
+            timestampLabel = (d["timestampLabel"] as? String) ?: "now",
+            type = (d["type"] as? String) ?: "message",
+            isUnread = (d["unread"] as? Boolean) ?: false,
+          )
+        )
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.LIST, "users/$uid/*")
+    }
+  }
+
+  suspend fun clearLocalSession() {
+    prefs.clearSession()
   }
 
   suspend fun setThemeMode(mode: ThemeMode) {
     prefs.setThemeMode(mode)
   }
 
-  suspend fun signInOrSignUpWithEmail(
-    email: String,
-    password: String,
-    isSignUp: Boolean,
-    displayName: String,
-    username: String,
-  ): AuthResult {
-    val cleanEmail = email.trim().lowercase()
-    if (!cleanEmail.contains("@") || !cleanEmail.contains(".")) {
-      return AuthResult.Error("Enter a valid email address.")
-    }
-    if (password.length < 6) {
-      return AuthResult.Error("Password must be at least 6 characters.")
-    }
-
-    if (supabase.isConfigured) {
-      val remote = if (isSignUp) {
-        val safeName = displayName.trim().ifBlank { cleanEmail.substringBefore("@") }
-        val safeUser = username.trim().removePrefix("@").lowercase()
-          .ifBlank { cleanEmail.substringBefore("@").replace(Regex("[^a-z0-9_]"), "") }
-        supabase.signUpWithEmail(cleanEmail, password, safeName, safeUser)
-      } else {
-        supabase.signInWithEmail(cleanEmail, password)
-      }
-      if (remote.isSuccess) {
-        val session = remote.getOrThrow()
-        val existing = dao.getUserById(session.userId)
-        val userEntity = existing ?: UserEntity(
-          id = session.userId,
-          displayName = session.displayName,
-          username = username.trim().removePrefix("@").lowercase()
-            .ifBlank { session.email.substringBefore("@").replace(Regex("[^a-z0-9_]"), "") },
-          email = session.email,
-          bioDescription = "Creator on Vora",
-          bioDetails = "Open for collaborations",
-          bannerUri = "res:img_profile_banner",
-          statusText = "Just joined",
-        )
-        dao.upsertUser(userEntity)
-        prefs.saveSession(userEntity.id, session.accessToken)
-        supabase.upsertProfile(userEntity.toDomain(), session.accessToken)
-        return AuthResult.Success(userEntity.toDomain(), isRemote = true, message = "Synced with Supabase")
-      } else {
-        return AuthResult.Error(remote.exceptionOrNull()?.message ?: "Authentication failed.")
-      }
-    }
-
-    // Local encrypted-hash fallback when Supabase Secrets are not yet configured
-    return if (isSignUp) {
-      val existing = dao.getUserByEmail(cleanEmail)
-      if (existing != null) {
-        AuthResult.Error("An account with this email already exists. Switch to Log In.")
-      } else {
-        val salt = PasswordHasher.generateSalt()
-        val hash = PasswordHasher.hash(password, salt)
-        val safeName = displayName.trim().ifBlank { cleanEmail.substringBefore("@") }
-        val safeHandle = username.trim().removePrefix("@").lowercase()
-          .ifBlank { cleanEmail.substringBefore("@").replace(Regex("[^a-z0-9_]"), "") }
-        val userEntity = UserEntity(
-          id = "user_${UUID.randomUUID().toString().take(8)}",
-          displayName = safeName,
-          username = safeHandle,
-          email = cleanEmail,
-          passwordSalt = salt,
-          passwordHash = hash,
-          bioDescription = "Visual posts, collabs & stories.",
-          bioDetails = "Add bio details",
-          website = "vora.social/@$safeHandle",
-          location = "Add location",
-          statusText = "New on Vora",
-          isVerified = false,
-          followingCount = 3,
-          followersCount = 2,
-          likesCount = 0,
-          bannerUri = "res:img_profile_banner",
-          balance = 0.0,
-        )
-        dao.upsertUser(userEntity)
-        prefs.saveSession(userEntity.id, null)
-        AuthResult.Success(
-          user = userEntity.toDomain(),
-          isRemote = false,
-          message = "Account created locally. Add Supabase keys in Secrets for cloud sync.",
-        )
-      }
-    } else {
-      val existing = dao.getUserByEmail(cleanEmail)
-      if (existing == null || existing.passwordHash.isBlank()) {
-        AuthResult.Error("Account not found. Switch to Sign Up to create one.")
-      } else if (!PasswordHasher.verify(password, existing.passwordSalt, existing.passwordHash)) {
-        AuthResult.Error("Incorrect password. Please try again.")
-      } else {
-        prefs.saveSession(existing.id, null)
-        AuthResult.Success(existing.toDomain(), isRemote = false)
-      }
-    }
-  }
-
-  suspend fun signInWithGoogleToken(idToken: String): AuthResult {
-    if (!supabase.isConfigured) {
-      return AuthResult.Error("Configure SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets to enable Google Sign-In.")
-    }
-    val result = supabase.signInWithGoogleIdToken(idToken)
-    return result.fold(
-      onSuccess = { session ->
-        val existing = dao.getUserById(session.userId)
-        val entity = existing ?: UserEntity(
-          id = session.userId,
-          displayName = session.displayName,
-          username = session.email.substringBefore("@").replace(Regex("[^a-z0-9_]"), ""),
-          email = session.email,
-          bioDescription = "Creator on Vora",
-          bannerUri = "res:img_profile_banner",
-        )
-        dao.upsertUser(entity)
-        prefs.saveSession(entity.id, session.accessToken)
-        AuthResult.Success(entity.toDomain(), isRemote = true, message = "Signed in with Google")
-      },
-      onFailure = { err ->
-        AuthResult.Error(err.message ?: "Google sign-in failed.")
-      },
-    )
-  }
-
-  suspend fun signOut() {
-    prefs.clearSession()
-  }
-
-  suspend fun toggleLike(postId: String) {
-    val post = dao.getPost(postId) ?: return
+  suspend fun toggleLike(postId: String): Result<Unit> {
+    val post = dao.getPost(postId) ?: return Result.success(Unit)
     val nextLiked = !post.isLiked
-    val delta = if (nextLiked) 1 else -1
-    dao.upsertPost(post.copy(isLiked = nextLiked, likesCount = (post.likesCount + delta).coerceAtLeast(0)))
+    val nextCount = (post.likesCount + if (nextLiked) 1 else -1).coerceAtLeast(0)
+    dao.upsertPost(post.copy(isLiked = nextLiked, likesCount = nextCount))
+    return updatePostCounter(postId, "likesCount", nextCount)
   }
 
-  suspend fun toggleBookmark(postId: String) {
-    val post = dao.getPost(postId) ?: return
+  suspend fun toggleBookmark(postId: String): Result<Unit> {
+    val post = dao.getPost(postId) ?: return Result.success(Unit)
     val nextBookmarked = !post.isBookmarked
-    val delta = if (nextBookmarked) 1 else -1
-    dao.upsertPost(
-      post.copy(isBookmarked = nextBookmarked, bookmarksCount = (post.bookmarksCount + delta).coerceAtLeast(0))
-    )
+    val nextCount = (post.bookmarksCount + if (nextBookmarked) 1 else -1).coerceAtLeast(0)
+    dao.upsertPost(post.copy(isBookmarked = nextBookmarked, bookmarksCount = nextCount))
+    return updatePostCounter(postId, "bookmarksCount", nextCount)
   }
 
-  suspend fun toggleRepost(postId: String) {
-    val post = dao.getPost(postId) ?: return
+  suspend fun toggleRepost(postId: String): Result<Unit> {
+    val post = dao.getPost(postId) ?: return Result.success(Unit)
     val nextReposted = !post.isReposted
-    val delta = if (nextReposted) 1 else -1
-    dao.upsertPost(
-      post.copy(isReposted = nextReposted, repostsCount = (post.repostsCount + delta).coerceAtLeast(0))
-    )
+    val nextCount = (post.repostsCount + if (nextReposted) 1 else -1).coerceAtLeast(0)
+    dao.upsertPost(post.copy(isReposted = nextReposted, repostsCount = nextCount))
+    return updatePostCounter(postId, "repostsCount", nextCount)
   }
 
-  suspend fun incrementShare(postId: String) {
-    val post = dao.getPost(postId) ?: return
-    dao.upsertPost(post.copy(sharesCount = post.sharesCount + 1))
+  suspend fun incrementShare(postId: String): Result<Unit> {
+    val post = dao.getPost(postId) ?: return Result.success(Unit)
+    val nextCount = post.sharesCount + 1
+    dao.upsertPost(post.copy(sharesCount = nextCount))
+    return if (auth.currentUser != null) updatePostCounter(postId, "sharesCount", nextCount)
+    else Result.success(Unit)
+  }
+
+  private suspend fun updatePostCounter(postId: String, field: String, value: Int): Result<Unit> {
+    val path = "posts/$postId"
+    return try {
+      requireUserId()
+      val docRef = db.collection("posts").document(postId)
+      val snap = docRef.get().await()
+      if (snap.exists()) {
+        docRef.update(mapOf(field to value, "updatedAt" to FieldValue.serverTimestamp())).await()
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
   }
 
   suspend fun toggleFollow(targetUserId: String) {
@@ -314,24 +383,58 @@ class VoraRepository(
       )
     )
     if (me != null && me.id != target.id) {
-      dao.updateUser(me.copy(followingCount = (me.followingCount + delta).coerceAtLeast(0)))
+      val nextFollowing = (me.followingCount + delta).coerceAtLeast(0)
+      dao.updateUser(me.copy(followingCount = nextFollowing))
+      try {
+        val uid = requireUserId()
+        db.collection("users").document(uid)
+          .update(mapOf("followingCount" to nextFollowing, "updatedAt" to FieldValue.serverTimestamp()))
+          .await()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "users/$meId")
+      }
     }
   }
 
-  suspend fun addComment(postId: String, author: UserProfile, text: String) {
-    val trimmed = text.trim()
-    if (trimmed.isEmpty()) return
+  suspend fun addComment(postId: String, author: UserProfile, text: String): Result<Unit> {
+    val trimmed = text.trim().take(500)
+    if (trimmed.isEmpty()) return Result.success(Unit)
+    val commentId = "c_${UUID.randomUUID().toString().take(12)}"
+    val path = "posts/$postId/comments/$commentId"
     dao.insertComment(
       CommentEntity(
-        id = "c_${UUID.randomUUID().toString().take(8)}",
+        id = commentId,
         postId = postId,
         authorName = author.displayName,
         authorUsername = author.username,
         text = trimmed,
       )
     )
-    val post = dao.getPost(postId) ?: return
-    dao.upsertPost(post.copy(commentsCount = post.commentsCount + 1))
+    val post = dao.getPost(postId)
+    if (post != null) {
+      dao.upsertPost(post.copy(commentsCount = post.commentsCount + 1))
+    }
+    return try {
+      val uid = requireUserId()
+      val payload = mapOf(
+        "authorId" to uid,
+        "authorName" to author.displayName.take(80),
+        "authorUsername" to author.username.take(40),
+        "text" to trimmed,
+        "createdAt" to FieldValue.serverTimestamp(),
+      )
+      db.collection("posts").document(postId).collection("comments").document(commentId)
+        .set(payload)
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
   }
 
   suspend fun createPost(
@@ -342,11 +445,17 @@ class VoraRepository(
     privacy: AudiencePrivacy,
     collabUsernames: List<String>,
     category: String,
-  ): PostItem {
-    val cleanTags = collabUsernames.map { it.trim().removePrefix("@").lowercase() }
+  ): Result<PostItem> {
+    val cleanTags = collabUsernames
+      .map { it.trim().removePrefix("@").lowercase() }
       .filter { it.isNotBlank() }
       .distinct()
-    val id = "post_${UUID.randomUUID().toString().take(8)}"
+      .take(10)
+    val safeDesc = description.trim().ifBlank { "New post on Flex" }.take(1000)
+    val safeAudio = audioLabel.trim().ifBlank { "Original audio" }.take(120)
+    val id = "post_${UUID.randomUUID().toString().take(12)}"
+    val path = "posts/$id"
+
     val postEntity = PostEntity(
       id = id,
       authorId = author.id,
@@ -354,56 +463,121 @@ class VoraRepository(
       authorUsername = author.username,
       authorVerified = author.isVerified,
       authorAvatarUri = author.avatarUri,
-      description = description.trim(),
-      audioLabel = audioLabel.trim().ifBlank { "Original audio" },
+      description = safeDesc,
+      audioLabel = safeAudio,
       mediaResName = if (mediaUri == null) "img_post_neon_city" else null,
       mediaUri = mediaUri,
       kind = PostKind.POST.key,
       privacy = privacy.key,
-      category = category,
+      category = category.take(40),
       collabTagsCsv = cleanTags.joinToString(","),
     )
     dao.upsertPost(postEntity)
 
-    cleanTags.forEach { targetHandle ->
-      dao.upsertCollabInvite(
-        CollabInviteEntity(
-          id = "inv_${UUID.randomUUID().toString().take(8)}",
-          postId = id,
-          postPreview = description.trim().take(72),
-          fromUserId = author.id,
-          fromUsername = author.username,
-          toUsername = targetHandle,
-          status = "pending",
-        )
-      )
-      dao.insertInbox(
-        InboxEntity(
-          id = "msg_${UUID.randomUUID().toString().take(8)}",
-          title = "Collab invite sent to @$targetHandle",
-          subtitle = "Privacy: ${privacy.label} • \"${description.trim().take(48)}\"",
-          timestampLabel = "now",
-          type = "collab",
-          isUnread = true,
-        )
-      )
-    }
+    return try {
+      val uid = requireUserId()
+      val payload = mapOf(
+        "authorId" to uid,
+        "authorName" to author.displayName.take(80),
+        "authorUsername" to author.username.take(40),
+        "authorVerified" to author.isVerified,
+        "description" to safeDesc,
+        "audioLabel" to safeAudio,
+        "mediaResName" to (if (mediaUri == null) "img_post_neon_city" else null),
+        "mediaUri" to mediaUri?.take(500),
+        "kind" to PostKind.POST.key,
+        "privacy" to privacy.key,
+        "category" to category.take(40),
+        "collabTags" to cleanTags,
+        "likesCount" to 0,
+        "commentsCount" to 0,
+        "bookmarksCount" to 0,
+        "sharesCount" to 0,
+        "repostsCount" to 0,
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp(),
+      ).filterValues { it != null }
 
-    val domain = postEntity.toDomain(isFollowingAuthor = false)
-    val token = prefs.sessionAccessToken.firstOrNull()
-    supabase.pushPost(domain, token)
-    return domain
+      db.collection("posts").document(id).set(payload).await()
+
+      cleanTags.forEach { targetHandle ->
+        val inviteId = "inv_${UUID.randomUUID().toString().take(12)}"
+        dao.upsertCollabInvite(
+          CollabInviteEntity(
+            id = inviteId,
+            postId = id,
+            postPreview = safeDesc.take(72),
+            fromUserId = uid,
+            fromUsername = author.username,
+            toUsername = targetHandle,
+            status = "pending",
+          )
+        )
+        val invitePayload = mapOf(
+          "postId" to id,
+          "postPreview" to safeDesc.take(200),
+          "fromUserId" to uid,
+          "fromUsername" to author.username.take(40),
+          "toUserId" to "creator_${targetHandle}",
+          "toUsername" to targetHandle.take(40),
+          "status" to "pending",
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        db.collection("collabInvites").document(inviteId).set(invitePayload).await()
+
+        val inboxId = "msg_${UUID.randomUUID().toString().take(12)}"
+        dao.insertInbox(
+          InboxEntity(
+            id = inboxId,
+            title = "Collab invite sent to @$targetHandle",
+            subtitle = "Privacy: ${privacy.label} · \"${safeDesc.take(48)}\"",
+            timestampLabel = "now",
+            type = "collab",
+            isUnread = true,
+          )
+        )
+        val inboxPayload = mapOf(
+          "title" to "Collab invite sent to @$targetHandle".take(160),
+          "subtitle" to "Privacy: ${privacy.label} · \"${safeDesc.take(48)}\"".take(300),
+          "timestampLabel" to "now",
+          "type" to "collab",
+          "unread" to true,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        db.collection("users").document(uid).collection("inbox").document(inboxId).set(inboxPayload).await()
+      }
+      Result.success(postEntity.toDomain(isFollowingAuthor = false))
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
+    }
   }
 
   suspend fun respondToInvite(inviteId: String, accept: Boolean) {
-    dao.updateInviteStatus(inviteId, if (accept) "accepted" else "declined")
+    val nextStatus = if (accept) "accepted" else "declined"
+    dao.updateInviteStatus(inviteId, nextStatus)
+    try {
+      requireUserId()
+      val ref = db.collection("collabInvites").document(inviteId)
+      if (ref.get().await().exists()) {
+        ref.update(mapOf("status" to nextStatus, "updatedAt" to FieldValue.serverTimestamp())).await()
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, "collabInvites/$inviteId")
+    }
   }
 
   suspend fun markAllInboxRead() {
     dao.markAllInboxRead()
   }
 
-  suspend fun blockUser(target: UserProfile) {
+  suspend fun blockUser(target: UserProfile): Result<Unit> {
     dao.blockUser(
       BlockedUserEntity(
         blockedUserId = target.id,
@@ -411,10 +585,40 @@ class VoraRepository(
         blockedDisplayName = target.displayName,
       )
     )
+    return try {
+      val uid = requireUserId()
+      val payload = mapOf(
+        "blockedUserId" to target.id.take(128),
+        "blockedUsername" to target.username.take(40),
+        "blockedDisplayName" to target.displayName.take(80),
+        "createdAt" to FieldValue.serverTimestamp(),
+      )
+      db.collection("users").document(uid).collection("blockedUsers").document(target.id)
+        .set(payload)
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.CREATE, "users/blockedUsers/${target.id}")
+      Result.failure(e)
+    }
   }
 
-  suspend fun unblockUser(userId: String) {
+  suspend fun unblockUser(userId: String): Result<Unit> {
     dao.unblockUser(userId)
+    return try {
+      val uid = requireUserId()
+      db.collection("users").document(uid).collection("blockedUsers").document(userId)
+        .delete()
+        .await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, "users/blockedUsers/$userId")
+      Result.failure(e)
+    }
   }
 
   suspend fun updateProfile(
@@ -425,19 +629,45 @@ class VoraRepository(
     website: String,
     location: String,
     statusText: String,
-  ) {
-    val existing = dao.getUserById(userId) ?: return
-    val updated = existing.copy(
-      displayName = displayName.trim().ifBlank { existing.displayName },
-      bioDescription = bioDescription.trim(),
-      bioDetails = bioDetails.trim(),
-      website = website.trim(),
-      location = location.trim(),
-      statusText = statusText.trim(),
+  ): Result<Unit> {
+    val existing = dao.getUserById(userId) ?: return Result.success(Unit)
+    val safeName = displayName.trim().ifBlank { existing.displayName }.take(80)
+    val safeBio = bioDescription.trim().take(300)
+    val safeDetails = bioDetails.trim().take(160)
+    val safeWeb = website.trim().take(160)
+    val safeLoc = location.trim().take(120)
+    val safeStatus = statusText.trim().take(60)
+
+    dao.updateUser(
+      existing.copy(
+        displayName = safeName,
+        bioDescription = safeBio,
+        bioDetails = safeDetails,
+        website = safeWeb,
+        location = safeLoc,
+        statusText = safeStatus,
+      )
     )
-    dao.updateUser(updated)
-    val token = prefs.sessionAccessToken.firstOrNull()
-    supabase.upsertProfile(updated.toDomain(), token)
+    return try {
+      val uid = requireUserId()
+      db.collection("users").document(uid).update(
+        mapOf(
+          "displayName" to safeName,
+          "bioDescription" to safeBio,
+          "bioDetails" to safeDetails,
+          "website" to safeWeb,
+          "location" to safeLoc,
+          "statusText" to safeStatus,
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+      ).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, "users/$userId")
+      Result.failure(e)
+    }
   }
 
   suspend fun recordWalletAction(userId: String, type: String, amount: Double): Boolean {
@@ -452,23 +682,69 @@ class VoraRepository(
       }
       else -> return false
     }
-    dao.updateUser(
-      existing.copy(
-        balance = newBalance,
-        earnedTotal = newEarned,
-        salesTotal = newSales,
-      )
-    )
+    dao.updateUser(existing.copy(balance = newBalance, earnedTotal = newEarned, salesTotal = newSales))
+    val txId = "tx_${UUID.randomUUID().toString().take(12)}"
     dao.insertTransaction(
       TransactionEntity(
-        id = "tx_${UUID.randomUUID().toString().take(8)}",
+        id = txId,
         userId = userId,
         type = type,
         title = title,
         amount = signedAmount,
       )
     )
+    try {
+      val uid = requireUserId()
+      db.collection("users").document(uid).update(
+        mapOf(
+          "balance" to newBalance,
+          "earnedTotal" to newEarned,
+          "salesTotal" to newSales,
+          "updatedAt" to FieldValue.serverTimestamp(),
+        )
+      ).await()
+      db.collection("users").document(uid).collection("transactions").document(txId).set(
+        mapOf(
+          "userId" to uid,
+          "type" to type,
+          "title" to title,
+          "amount" to signedAmount,
+          "createdAt" to FieldValue.serverTimestamp(),
+        )
+      ).await()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, "users/$userId/transactions/$txId")
+    }
     return true
+  }
+
+  private fun DocumentSnapshot.toPostEntity(): PostEntity? {
+    val d = data ?: return null
+    val rawTags = (d["collabTags"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+    return PostEntity(
+      id = id,
+      authorId = (d["authorId"] as? String) ?: return null,
+      authorName = (d["authorName"] as? String) ?: "Creator",
+      authorUsername = (d["authorUsername"] as? String) ?: "creator",
+      authorVerified = (d["authorVerified"] as? Boolean) ?: false,
+      description = (d["description"] as? String).orEmpty(),
+      audioLabel = (d["audioLabel"] as? String) ?: "Original audio",
+      mediaResName = d["mediaResName"] as? String,
+      mediaUri = d["mediaUri"] as? String,
+      kind = (d["kind"] as? String) ?: PostKind.POST.key,
+      privacy = (d["privacy"] as? String) ?: AudiencePrivacy.ANYONE.key,
+      category = (d["category"] as? String) ?: "Category 1",
+      collabTagsCsv = rawTags.joinToString(","),
+      likesCount = (d["likesCount"] as? Number)?.toInt() ?: 0,
+      commentsCount = (d["commentsCount"] as? Number)?.toInt() ?: 0,
+      bookmarksCount = (d["bookmarksCount"] as? Number)?.toInt() ?: 0,
+      sharesCount = (d["sharesCount"] as? Number)?.toInt() ?: 0,
+      repostsCount = (d["repostsCount"] as? Number)?.toInt() ?: 0,
+      createdAtMillis = getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        ?.toDate()?.time ?: System.currentTimeMillis(),
+    )
   }
 
   private data class WalletDelta(
@@ -527,32 +803,6 @@ class VoraRepository(
     isBookmarked = isBookmarked,
     isReposted = isReposted,
     isFollowingAuthor = isFollowingAuthor,
-    createdAtMillis = createdAtMillis,
-  )
-
-  private fun PostItem.toEntity() = PostEntity(
-    id = id,
-    authorId = authorId,
-    authorName = authorName,
-    authorUsername = authorUsername,
-    authorVerified = authorVerified,
-    authorAvatarUri = authorAvatarUri,
-    description = description,
-    audioLabel = audioLabel,
-    mediaResName = mediaResName,
-    mediaUri = mediaUri,
-    kind = kind.key,
-    privacy = privacy.key,
-    category = category,
-    collabTagsCsv = collabTags.joinToString(","),
-    likesCount = likesCount,
-    commentsCount = commentsCount,
-    bookmarksCount = bookmarksCount,
-    sharesCount = sharesCount,
-    repostsCount = repostsCount,
-    isLiked = isLiked,
-    isBookmarked = isBookmarked,
-    isReposted = isReposted,
     createdAtMillis = createdAtMillis,
   )
 }

@@ -25,9 +25,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -58,6 +60,7 @@ import com.example.ui.components.PostFeedCard
 import com.example.ui.components.PostMediaImage
 import com.example.ui.components.VersionFooter
 import com.example.ui.theme.VoraCyan
+import com.example.ui.viewmodel.GeminiInsightUiState
 
 /**
  * X (Twitter) style scrolling timeline feed:
@@ -90,6 +93,9 @@ fun FeedScreen(
   onFollow: (String) -> Unit,
   onAuthorClick: (String) -> Unit,
   onOpenAuth: () -> Unit,
+  aiInsightState: GeminiInsightUiState = GeminiInsightUiState.Idle,
+  onAiInsight: (PostItem) -> Unit = {},
+  onDismissAiInsight: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val filteredPosts = remember(posts, isFollowingFeed, isSignedIn) {
@@ -238,6 +244,7 @@ fun FeedScreen(
             onRepost = { onRepost(post.id) },
             onFollow = { onFollow(post.authorId) },
             onAuthorClick = { onAuthorClick(post.authorId) },
+            onAiInsight = { onAiInsight(post) },
           )
         }
         item {
@@ -435,6 +442,81 @@ fun FeedScreen(
             }
           }
         }
+        VersionFooter()
+      }
+    }
+  }
+
+  // Gemini AI Post Insight modal bottom sheet
+  if (aiInsightState !is GeminiInsightUiState.Idle) {
+    ModalBottomSheet(
+      onDismissRequest = onDismissAiInsight,
+      containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.AutoAwesome,
+            contentDescription = null,
+            tint = VoraCyan,
+            modifier = Modifier.size(22.dp),
+          )
+          Text(
+            text = "Gemini Insight",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+        }
+        when (aiInsightState) {
+          is GeminiInsightUiState.Loading -> {
+            Row(
+              modifier = Modifier.padding(vertical = 20.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = VoraCyan)
+              Text(
+                text = "Analyzing post with Gemini…",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+          is GeminiInsightUiState.Streaming -> {
+            Text(
+              text = aiInsightState.text,
+              style = MaterialTheme.typography.bodyLarge,
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.testTag("gemini_insight_text"),
+            )
+          }
+          is GeminiInsightUiState.Success -> {
+            Text(
+              text = aiInsightState.text,
+              style = MaterialTheme.typography.bodyLarge,
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.testTag("gemini_insight_text"),
+            )
+          }
+          is GeminiInsightUiState.Error -> {
+            Text(
+              text = aiInsightState.message,
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.error,
+              modifier = Modifier.testTag("gemini_insight_error_text"),
+            )
+          }
+          GeminiInsightUiState.Idle -> Unit
+        }
+        Spacer(modifier = Modifier.height(6.dp))
         VersionFooter()
       }
     }

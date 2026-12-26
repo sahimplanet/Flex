@@ -7,7 +7,7 @@ enum class ThemeMode(val label: String) {
 }
 
 enum class AudiencePrivacy(val key: String, val label: String, val subtitle: String) {
-  ANYONE("anyone", "Anyone", "Visible to everyone on Vora"),
+  ANYONE("anyone", "Anyone", "Visible to everyone on Flex"),
   FRIENDS("friends", "Friends", "Only mutual followers can view"),
   FOLLOWED("followed", "Followed", "Only accounts you follow"),
   SUBSCRIBED("subscribed", "Subscribed", "Only your subscribers alone");

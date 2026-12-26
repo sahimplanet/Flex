@@ -27,7 +27,6 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Tune
@@ -54,7 +53,6 @@ import com.example.ui.theme.VoraCyan
 fun SettingsScreen(
   themeMode: ThemeMode,
   blockedUsers: List<BlockedUserEntity>,
-  isSupabaseConfigured: Boolean,
   isSignedIn: Boolean,
   onBack: () -> Unit,
   onThemeModeChange: (ThemeMode) -> Unit,
@@ -92,7 +90,6 @@ fun SettingsScreen(
       contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      // Light / Dark / Auto (System) selector
       item {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text(
@@ -148,7 +145,7 @@ fun SettingsScreen(
         }
       }
 
-      // Supabase Database Status card
+      // Firebase Database Status card
       item {
         Card(
           shape = RoundedCornerShape(18.dp),
@@ -163,22 +160,18 @@ fun SettingsScreen(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
           ) {
             Icon(
-              imageVector = if (isSupabaseConfigured) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+              imageVector = Icons.Rounded.CloudDone,
               contentDescription = null,
-              tint = if (isSupabaseConfigured) VoraCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+              tint = VoraCyan,
               modifier = Modifier.size(26.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = if (isSupabaseConfigured) "Supabase connected" else "Supabase ready to connect",
+                text = "Firebase & Gemini AI connected",
                 style = MaterialTheme.typography.titleMedium,
               )
               Text(
-                text = if (isSupabaseConfigured) {
-                  "Auth and posts sync with your Supabase project."
-                } else {
-                  "Add SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets to enable cloud sync."
-                },
+                text = "Flex syncs posts and profiles with Firestore and powers drafts and insights with Gemini via Firebase AI Logic.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -187,7 +180,6 @@ fun SettingsScreen(
         }
       }
 
-      // Blocked users & privacy
       item {
         Row(
           verticalAlignment = Alignment.CenterVertically,

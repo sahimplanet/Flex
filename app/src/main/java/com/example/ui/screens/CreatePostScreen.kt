@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Group
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,6 +61,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,12 +82,16 @@ import com.example.data.model.UserProfile
 import com.example.ui.components.CreatorAvatar
 import com.example.ui.components.VersionFooter
 import com.example.ui.theme.VoraCyan
+import com.example.ui.viewmodel.GeminiDraftUiState
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CreatePostScreen(
   currentUser: UserProfile,
   creators: List<UserProfile>,
+  geminiDraftState: GeminiDraftUiState,
+  onGenerateAiDraft: (topicHint: String, imageUri: String?) -> Unit,
+  onClearAiDraft: () -> Unit,
   onBack: () -> Unit,
   onPublish: (
     description: String,
@@ -105,6 +112,16 @@ fun CreatePostScreen(
   var selectedPrivacy by remember { mutableStateOf(AudiencePrivacy.ANYONE) }
   var selectedCategory by remember { mutableStateOf("Category 1") }
   val invitedHandles = remember { mutableStateListOf<String>() }
+
+  LaunchedEffect(geminiDraftState) {
+    if (geminiDraftState is GeminiDraftUiState.Success) {
+      description = geminiDraftState.result.caption
+      if (audioLabel.isBlank() && geminiDraftState.result.audioSuggestion.isNotBlank()) {
+        audioLabel = geminiDraftState.result.audioSuggestion
+      }
+      onClearAiDraft()
+    }
+  }
 
   // Zero-permission Android Photo Picker (Google Play compliant)
   val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -140,7 +157,7 @@ fun CreatePostScreen(
       Button(
         onClick = {
           onPublish(
-            description.ifBlank { "New visual post on Vora" },
+            description.ifBlank { "New post on Flex" },
             audioLabel.ifBlank { "Original audio" },
             selectedImageUri?.toString(),
             selectedPrivacy,
@@ -307,19 +324,63 @@ fun CreatePostScreen(
         }
       }
 
-      // Description field
-      OutlinedTextField(
-        value = description,
-        onValueChange = { description = it },
-        label = { Text("Description") },
-        placeholder = { Text("Write a caption for your post…") },
-        minLines = 2,
-        maxLines = 4,
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("post_description_input"),
-      )
+      // Description field + Gemini AI draft helper
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+          value = description,
+          onValueChange = { description = it },
+          label = { Text("Description") },
+          placeholder = { Text("Write a caption or enter an idea for Gemini…") },
+          minLines = 2,
+          maxLines = 4,
+          shape = RoundedCornerShape(16.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("post_description_input"),
+        )
+        val isDrafting = geminiDraftState is GeminiDraftUiState.Loading
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          OutlinedButton(
+            onClick = { onGenerateAiDraft(description, selectedImageUri?.toString()) },
+            enabled = !isDrafting,
+            shape = RoundedCornerShape(50),
+            modifier = Modifier
+              .height(48.dp)
+              .testTag("gemini_draft_caption_button"),
+          ) {
+            if (isDrafting) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = VoraCyan,
+              )
+            } else {
+              Icon(Icons.Rounded.AutoAwesome, null, tint = VoraCyan, modifier = Modifier.size(18.dp))
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(if (isDrafting) "Drafting…" else "Draft with Gemini")
+          }
+          if (selectedImageUri != null && !isDrafting) {
+            Text(
+              text = "Uses your photo",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+        if (geminiDraftState is GeminiDraftUiState.Error) {
+          Text(
+            text = geminiDraftState.message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.testTag("gemini_draft_error_text"),
+          )
+        }
+      }
 
       // Audio label field
       OutlinedTextField(

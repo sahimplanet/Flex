@@ -1,0 +1,162 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated Flex user profile and creator monetization balance.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "username": { "type": "string" },
+        "email": { "type": "string" },
+        "bioDescription": { "type": "string" },
+        "bioDetails": { "type": "string" },
+        "website": { "type": "string" },
+        "location": { "type": "string" },
+        "statusText": { "type": "string" },
+        "verified": { "type": "boolean" },
+        "followingCount": { "type": "integer" },
+        "followersCount": { "type": "integer" },
+        "likesCount": { "type": "integer" },
+        "balance": { "type": "number" },
+        "earnedTotal": { "type": "number" },
+        "salesTotal": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "username", "createdAt", "updatedAt"]
+    },
+    "Post": {
+      "title": "Post",
+      "description": "Flex X-style timeline post with privacy controls and creator collaboration tags.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorVerified": { "type": "boolean" },
+        "description": { "type": "string" },
+        "audioLabel": { "type": "string" },
+        "mediaResName": { "type": "string" },
+        "mediaUri": { "type": "string" },
+        "kind": { "type": "string", "enum": ["post", "short"] },
+        "privacy": { "type": "string", "enum": ["anyone", "friends", "followed", "subscribed"] },
+        "category": { "type": "string" },
+        "collabTags": { "type": "array" },
+        "likesCount": { "type": "integer" },
+        "commentsCount": { "type": "integer" },
+        "bookmarksCount": { "type": "integer" },
+        "sharesCount": { "type": "integer" },
+        "repostsCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "authorId", "authorName", "authorUsername", "description", "audioLabel",
+        "kind", "privacy", "category", "collabTags", "likesCount",
+        "commentsCount", "bookmarksCount", "sharesCount", "repostsCount",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "Reply attached to a Flex post.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["authorId", "authorName", "authorUsername", "text", "createdAt"]
+    },
+    "CollabInvite": {
+      "title": "CollabInvite",
+      "description": "Collaboration invitation tagging a creator on a post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string" },
+        "postPreview": { "type": "string" },
+        "fromUserId": { "type": "string" },
+        "fromUsername": { "type": "string" },
+        "toUserId": { "type": "string" },
+        "toUsername": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["postId", "postPreview", "fromUserId", "fromUsername", "toUserId", "toUsername", "status", "createdAt", "updatedAt"]
+    },
+    "WalletTransaction": {
+      "title": "WalletTransaction",
+      "description": "Monetize ledger record for Add Funds, Redeem, or Withdraw actions.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "type": { "type": "string", "enum": ["add_funds", "redeem", "withdraw", "earned", "sale"] },
+        "title": { "type": "string" },
+        "amount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "type", "title", "amount", "createdAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Blocked creator entry scoped under owner.",
+      "type": "object",
+      "properties": {
+        "blockedUserId": { "type": "string" },
+        "blockedUsername": { "type": "string" },
+        "blockedDisplayName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["blockedUserId", "blockedUsername", "blockedDisplayName", "createdAt"]
+    },
+    "InboxItem": {
+      "title": "InboxItem",
+      "description": "Private activity or message notification.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "timestampLabel": { "type": "string" },
+        "type": { "type": "string" },
+        "unread": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["title", "subtitle", "timestampLabel", "type", "unread", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and wallet balance."
+    },
+    "/users/{userId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/WalletTransaction" },
+      "description": "Owner-only monetization transaction history."
+    },
+    "/users/{userId}/blockedUsers/{blockedId}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "Owner-only blocked creators list."
+    },
+    "/users/{userId}/inbox/{itemId}": {
+      "schema": { "$ref": "#/entities/InboxItem" },
+      "description": "Owner-only inbox notifications."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/Post" },
+      "description": "Flex X-style timeline posts."
+    },
+    "/posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/Comment" },
+      "description": "Replies on a post."
+    },
+    "/collabInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/CollabInvite" },
+      "description": "Creator collaboration invites."
+    }
+  }
+}

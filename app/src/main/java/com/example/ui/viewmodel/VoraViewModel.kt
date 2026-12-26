@@ -1,12 +1,13 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.BlockedUserEntity
 import com.example.data.model.AppRoute
 import com.example.data.model.AudiencePrivacy
-import com.example.data.model.AuthResult
 import com.example.data.model.CollabInvite
 import com.example.data.model.CommentItem
 import com.example.data.model.InboxActivity
@@ -14,8 +15,13 @@ import com.example.data.model.PostItem
 import com.example.data.model.ThemeMode
 import com.example.data.model.UserProfile
 import com.example.data.model.WalletTransaction
+import com.example.data.remote.CaptionDraftResult
+import com.example.data.remote.GeminiAssistant
 import com.example.data.repository.VoraRepository
+import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,15 +29,30 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+sealed interface GeminiDraftUiState {
+  data object Idle : GeminiDraftUiState
+  data object Loading : GeminiDraftUiState
+  data class Success(val result: CaptionDraftResult) : GeminiDraftUiState
+  data class Error(val message: String) : GeminiDraftUiState
+}
+
+sealed interface GeminiInsightUiState {
+  data object Idle : GeminiInsightUiState
+  data class Loading(val postId: String) : GeminiInsightUiState
+  data class Streaming(val postId: String, val text: String) : GeminiInsightUiState
+  data class Success(val postId: String, val text: String) : GeminiInsightUiState
+  data class Error(val postId: String, val message: String) : GeminiInsightUiState
+}
 
 data class VoraUiState(
   val currentRoute: AppRoute = AppRoute.HOME,
   val previousRoute: AppRoute = AppRoute.HOME,
   val themeMode: ThemeMode = ThemeMode.SYSTEM,
   val currentUser: UserProfile? = null,
-  val isSupabaseConfigured: Boolean = false,
   val posts: List<PostItem> = emptyList(),
   val creators: List<UserProfile> = emptyList(),
   val collabInvites: List<CollabInvite> = emptyList(),
@@ -65,6 +86,11 @@ class VoraViewModel(private val repo: VoraRepository) : ViewModel() {
   private val _searchSheetVisible = MutableStateFlow(false)
   private val _viewingCreatorId = MutableStateFlow<String?>(null)
   private val _snackbar = MutableStateFlow<String?>(null)
+  private val _geminiDraftState = MutableStateFlow<GeminiDraftUiState>(GeminiDraftUiState.Idle)
+  val geminiDraftState: StateFlow<GeminiDraftUiState> = _geminiDraftState.asStateFlow()
+  private val _geminiInsightState = MutableStateFlow<GeminiInsightUiState>(GeminiInsightUiState.Idle)
+  val geminiInsightState: StateFlow<GeminiInsightUiState> = _geminiInsightState.asStateFlow()
+  private var lastSyncedUid: String? = null
 
   val activeComments: StateFlow<List<CommentItem>> = _activeCommentsPostId
     .flatMapLatest { postId ->
@@ -114,7 +140,6 @@ class VoraViewModel(private val repo: VoraRepository) : ViewModel() {
       previousRoute = sec.prevRoute,
       themeMode = base.theme,
       currentUser = base.user,
-      isSupabaseConfigured = repo.isSupabaseConfigured,
       posts = base.posts,
       creators = base.creators,
       collabInvites = base.invites,
@@ -132,14 +157,121 @@ class VoraViewModel(private val repo: VoraRepository) : ViewModel() {
       viewingCreatorId = _viewingCreatorId.value,
       snackbarMessage = modal.snackbar,
     )
-  }.stateIn(
-    viewModelScope,
-    SharingStarted.WhileSubscribed(5000),
-    VoraUiState(isSupabaseConfigured = repo.isSupabaseConfigured),
-  )
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VoraUiState())
 
   init {
     viewModelScope.launch { repo.ensureSeeded() }
+    repo.observePublicPostsRemote().launchIn(viewModelScope)
+  }
+
+  fun onFirebaseSignedIn(user: FirebaseUser) {
+    if (lastSyncedUid == user.uid && uiState.value.currentUser?.id == user.uid) {
+      val dest = _pendingRouteAfterAuth.value
+      if (dest != null && _route.value == AppRoute.AUTH) {
+        _pendingRouteAfterAuth.value = null
+        _route.value = dest
+      }
+      return
+    }
+    lastSyncedUid = user.uid
+    viewModelScope.launch {
+      _authLoading.value = true
+      _authError.value = null
+      val res = repo.syncAuthenticatedUser(user)
+      _authLoading.value = false
+      res.onSuccess { profile ->
+        val dest = _pendingRouteAfterAuth.value ?: AppRoute.HOME
+        _pendingRouteAfterAuth.value = null
+        if (_route.value == AppRoute.AUTH) _route.value = dest
+        _snackbar.value = "Signed in as ${profile.displayName}"
+      }.onFailure { err ->
+        lastSyncedUid = null
+        _authError.value = err.message ?: "Failed to sync profile with Firebase."
+      }
+    }
+  }
+
+  fun onSignedOut() {
+    lastSyncedUid = null
+    viewModelScope.launch {
+      repo.clearLocalSession()
+      _viewingCreatorId.value = null
+      if (_route.value in setOf(AppRoute.FRIENDS, AppRoute.INBOX, AppRoute.PROFILE, AppRoute.CREATE_POST, AppRoute.MONETIZE)) {
+        _route.value = AppRoute.HOME
+      }
+      _snackbar.value = "Signed out"
+    }
+  }
+
+  fun generateCaptionDraft(context: Context, topicHint: String, imageUri: String?) {
+    if (_geminiDraftState.value is GeminiDraftUiState.Loading) return
+    val appCtx = context.applicationContext
+    viewModelScope.launch {
+      _geminiDraftState.value = GeminiDraftUiState.Loading
+      try {
+        val result = GeminiAssistant.draftPostCaption(appCtx, topicHint, imageUri)
+        _geminiDraftState.value = GeminiDraftUiState.Success(result)
+      } catch (e: TimeoutCancellationException) {
+        Log.e("VoraViewModel", "Gemini draft timed out", e)
+        _geminiDraftState.value = GeminiDraftUiState.Error("Generation timed out. Please try again.")
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.e("VoraViewModel", "Gemini draft failed", e)
+        _geminiDraftState.value = GeminiDraftUiState.Error(
+          e.localizedMessage ?: "Couldn't generate caption draft.",
+        )
+      }
+    }
+  }
+
+  fun clearGeminiDraft() {
+    _geminiDraftState.value = GeminiDraftUiState.Idle
+  }
+
+  fun generatePostInsight(post: PostItem) {
+    viewModelScope.launch {
+      _geminiInsightState.value = GeminiInsightUiState.Loading(post.id)
+      try {
+        val text = GeminiAssistant.streamPostInsight(
+          authorUsername = post.authorUsername,
+          postDescription = post.description,
+          collabTags = post.collabTags,
+          onDelta = { partial ->
+            _geminiInsightState.value = GeminiInsightUiState.Streaming(post.id, partial)
+          },
+        )
+        if (text.isNotBlank()) {
+          _geminiInsightState.value = GeminiInsightUiState.Success(post.id, text)
+        } else {
+          _geminiInsightState.value = GeminiInsightUiState.Error(post.id, "Gemini returned an empty response.")
+        }
+      } catch (e: TimeoutCancellationException) {
+        Log.e("VoraViewModel", "Gemini insight timed out", e)
+        _geminiInsightState.value = GeminiInsightUiState.Error(post.id, "Insight timed out. Please try again.")
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.e("VoraViewModel", "Gemini insight failed", e)
+        _geminiInsightState.value = GeminiInsightUiState.Error(
+          post.id,
+          e.localizedMessage ?: "Couldn't generate AI insight.",
+        )
+      }
+    }
+  }
+
+  fun clearGeminiInsight() {
+    _geminiInsightState.value = GeminiInsightUiState.Idle
+  }
+
+  fun setAuthLoading(loading: Boolean) {
+    _authLoading.value = loading
+  }
+
+  fun reportAuthError(message: String) {
+    _authLoading.value = false
+    _authError.value = message
   }
 
   fun navigateTo(route: AppRoute) {
@@ -152,27 +284,25 @@ class VoraViewModel(private val repo: VoraRepository) : ViewModel() {
     )
     if (requiresAuth && uiState.value.currentUser == null) {
       val reason = when (route) {
-        AppRoute.FRIENDS -> "Log in or sign up to view your Friends feed and mutual connections."
-        AppRoute.INBOX -> "Log in or sign up to read messages and collaboration invites."
-        AppRoute.PROFILE -> "Log in or sign up to open your Profile and creator tools."
-        AppRoute.CREATE_POST -> "Log in or sign up to upload posts and invite collaborators."
-        AppRoute.MONETIZE -> "Log in or sign up to access creator monetization and balance."
-        else -> "Log in or sign up to continue."
+        AppRoute.FRIENDS -> "Sign in with Google to view your Friends feed and mutual connections."
+        AppRoute.INBOX -> "Sign in with Google to read messages and collaboration invites."
+        AppRoute.PROFILE -> "Sign in with Google to open your Profile and creator tools."
+        AppRoute.CREATE_POST -> "Sign in with Google to publish posts and invite collaborators."
+        AppRoute.MONETIZE -> "Sign in with Google to access creator monetization and balance."
+        else -> "Sign in with Google to continue."
       }
       _pendingRouteAfterAuth.value = route
       _authGate.value = true to reason
       return
     }
-    if (route != AppRoute.PROFILE) {
-      _viewingCreatorId.value = null
-    }
+    if (route != AppRoute.PROFILE) _viewingCreatorId.value = null
     _previousRoute.value = _route.value
     _route.value = route
   }
 
   fun openCreatorProfile(creatorId: String) {
     if (uiState.value.currentUser == null) {
-      _authGate.value = true to "Log in or sign up to view full creator profiles."
+      _authGate.value = true to "Sign in with Google to view full creator profiles."
       return
     }
     _viewingCreatorId.value = creatorId
@@ -191,9 +321,7 @@ class VoraViewModel(private val repo: VoraRepository) : ViewModel() {
         if (_viewingCreatorId.value != null) {
           _viewingCreatorId.value = null
           _previousRoute.value.takeIf { it != AppRoute.PROFILE } ?: AppRoute.HOME
-        } else {
-          AppRoute.HOME
-        }
+        } else AppRoute.HOME
       }
       else -> AppRoute.HOME
     }
@@ -218,85 +346,23 @@ class VoraViewModel(private val repo: VoraRepository) : ViewModel() {
   }
 
   fun requireAuthAction(reason: String, onAuthenticated: () -> Unit) {
-    if (uiState.value.currentUser == null) {
-      _authGate.value = true to reason
-    } else {
-      onAuthenticated()
-    }
-  }
-
-  fun submitEmailAuth(
-    email: String,
-    password: String,
-    isSignUp: Boolean,
-    displayName: String,
-    username: String,
-  ) {
-    viewModelScope.launch {
-      _authLoading.value = true
-      _authError.value = null
-      when (val res = repo.signInOrSignUpWithEmail(email, password, isSignUp, displayName, username)) {
-        is AuthResult.Success -> {
-          _authLoading.value = false
-          val dest = _pendingRouteAfterAuth.value ?: AppRoute.HOME
-          _pendingRouteAfterAuth.value = null
-          _route.value = dest
-          _snackbar.value = res.message ?: "Welcome, ${res.user.displayName}!"
-        }
-        is AuthResult.Error -> {
-          _authLoading.value = false
-          _authError.value = res.message
-        }
-      }
-    }
-  }
-
-  fun submitGoogleIdToken(idToken: String) {
-    viewModelScope.launch {
-      _authLoading.value = true
-      _authError.value = null
-      when (val res = repo.signInWithGoogleToken(idToken)) {
-        is AuthResult.Success -> {
-          _authLoading.value = false
-          val dest = _pendingRouteAfterAuth.value ?: AppRoute.HOME
-          _pendingRouteAfterAuth.value = null
-          _route.value = dest
-          _snackbar.value = res.message ?: "Signed in with Google"
-        }
-        is AuthResult.Error -> {
-          _authLoading.value = false
-          _authError.value = res.message
-        }
-      }
-    }
-  }
-
-  fun reportAuthError(message: String) {
-    _authError.value = message
-  }
-
-  fun signOut() {
-    viewModelScope.launch {
-      repo.signOut()
-      _viewingCreatorId.value = null
-      _route.value = AppRoute.HOME
-      _snackbar.value = "Signed out"
-    }
+    if (uiState.value.currentUser == null) _authGate.value = true to reason
+    else onAuthenticated()
   }
 
   fun setThemeMode(mode: ThemeMode) {
     viewModelScope.launch { repo.setThemeMode(mode) }
   }
 
-  fun onLikeClick(postId: String) = requireAuthAction("Sign up or log in to like posts.") {
+  fun onLikeClick(postId: String) = requireAuthAction("Sign in with Google to like posts.") {
     viewModelScope.launch { repo.toggleLike(postId) }
   }
 
-  fun onBookmarkClick(postId: String) = requireAuthAction("Sign up or log in to save posts.") {
+  fun onBookmarkClick(postId: String) = requireAuthAction("Sign in with Google to save posts.") {
     viewModelScope.launch { repo.toggleBookmark(postId) }
   }
 
-  fun onRepostClick(postId: String) = requireAuthAction("Sign up or log in to repost content.") {
+  fun onRepostClick(postId: String) = requireAuthAction("Sign in with Google to repost.") {
     viewModelScope.launch {
       repo.toggleRepost(postId)
       _snackbar.value = "Repost updated"
@@ -310,7 +376,7 @@ class VoraViewModel(private val repo: VoraRepository) : ViewModel() {
     }
   }
 
-  fun onCommentClick(postId: String) = requireAuthAction("Sign up or log in to comment on posts.") {
+  fun onCommentClick(postId: String) = requireAuthAction("Sign in with Google to reply to posts.") {
     _activeCommentsPostId.value = postId
   }
 
@@ -323,7 +389,7 @@ class VoraViewModel(private val repo: VoraRepository) : ViewModel() {
     viewModelScope.launch { repo.addComment(postId, user, text) }
   }
 
-  fun onFollowClick(targetUserId: String) = requireAuthAction("Sign up or log in to follow creators.") {
+  fun onFollowClick(targetUserId: String) = requireAuthAction("Sign in with Google to follow creators.") {
     viewModelScope.launch { repo.toggleFollow(targetUserId) }
   }
 
@@ -337,10 +403,14 @@ class VoraViewModel(private val repo: VoraRepository) : ViewModel() {
   ) {
     val author = uiState.value.currentUser ?: return
     viewModelScope.launch {
-      repo.createPost(author, description, audioLabel, mediaUri, privacy, collabUsernames, category)
+      val result = repo.createPost(author, description, audioLabel, mediaUri, privacy, collabUsernames, category)
       _route.value = AppRoute.HOME
-      val collabMsg = if (collabUsernames.isNotEmpty()) " • Collab invite sent" else ""
-      _snackbar.value = "Post published (${privacy.label})$collabMsg"
+      _snackbar.value = if (result.isSuccess) {
+        val collabMsg = if (collabUsernames.isNotEmpty()) " · Collab invite sent" else ""
+        "Post published (${privacy.label})$collabMsg"
+      } else {
+        "Saved locally · sync pending"
+      }
     }
   }
 

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Group
@@ -70,6 +71,7 @@ fun PostFeedCard(
   onRepost: () -> Unit,
   onFollow: () -> Unit,
   onAuthorClick: () -> Unit,
+  onAiInsight: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val likeScale by animateFloatAsState(
@@ -303,6 +305,14 @@ fun PostFeedCard(
             tint = if (post.isBookmarked) VoraCyan else MaterialTheme.colorScheme.onSurfaceVariant,
             testTag = "post_bookmark_button",
             onClick = onBookmark,
+          )
+          TimelineActionButton(
+            icon = Icons.Rounded.AutoAwesome,
+            label = "",
+            contentDescription = "Ask Gemini about this post",
+            tint = VoraCyan,
+            testTag = "post_ai_insight_button",
+            onClick = onAiInsight,
           )
           TimelineActionButton(
             icon = Icons.Outlined.Share,

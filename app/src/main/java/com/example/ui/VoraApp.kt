@@ -33,16 +33,21 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AppRoute
+import com.example.data.remote.attemptAutoSignIn
+import com.example.data.remote.firebaseSignOutSafely
 import com.example.ui.components.AuthGateDialog
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CreatePostScreen
@@ -54,6 +59,10 @@ import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.VoraCyan
 import com.example.ui.viewmodel.VoraViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
 
 private data class NavDestinationItem(
   val route: AppRoute,
@@ -75,13 +84,47 @@ private val PrimaryDestinations = listOf(
 fun VoraApp(viewModel: VoraViewModel) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val comments by viewModel.activeComments.collectAsStateWithLifecycle()
+  val geminiDraftState by viewModel.geminiDraftState.collectAsStateWithLifecycle()
+  val geminiInsightState by viewModel.geminiInsightState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val credentialManager = remember(context) { CredentialManager.create(context) }
+
+  // Listen to Firebase Auth state & silently attempt Google auto sign-in on startup
+  DisposableEffect(Unit) {
+    val listener = FirebaseAuth.AuthStateListener { auth ->
+      val fbUser = auth.currentUser
+      if (fbUser != null) {
+        viewModel.onFirebaseSignedIn(fbUser)
+      }
+    }
+    Firebase.auth.addAuthStateListener(listener)
+    onDispose { Firebase.auth.removeAuthStateListener(listener) }
+  }
+
+  LaunchedEffect(Unit) {
+    attemptAutoSignIn(
+      context = context,
+      credentialManager = credentialManager,
+      scope = scope,
+      onAuthSuccess = { user -> viewModel.onFirebaseSignedIn(user) },
+      onUnauthenticated = {},
+    )
+  }
 
   LaunchedEffect(state.snackbarMessage) {
     val msg = state.snackbarMessage
     if (!msg.isNullOrBlank()) {
       snackbarHostState.showSnackbar(msg)
       viewModel.consumeSnackbar()
+    }
+  }
+
+  val handleSignOut: () -> Unit = {
+    scope.launch {
+      firebaseSignOutSafely(credentialManager)
+      viewModel.onSignedOut()
     }
   }
 
@@ -96,7 +139,6 @@ fun VoraApp(viewModel: VoraViewModel) {
     AppRoute.INBOX,
     AppRoute.PROFILE,
   )
-  val isFullScreenDarkFeed = state.currentRoute == AppRoute.HOME || state.currentRoute == AppRoute.FOLLOWING
 
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     val useRail = maxWidth >= 600.dp
@@ -106,13 +148,9 @@ fun VoraApp(viewModel: VoraViewModel) {
       snackbarHost = { SnackbarHost(snackbarHostState) },
       bottomBar = {
         if (showMainNav && !useRail) {
-          val barBg = if (isFullScreenDarkFeed) Color(0xFF0A0A0E) else MaterialTheme.colorScheme.surface
-          val barContent = if (isFullScreenDarkFeed) Color.White else MaterialTheme.colorScheme.onSurface
-          val barMuted = if (isFullScreenDarkFeed) Color.White.copy(alpha = 0.62f) else MaterialTheme.colorScheme.onSurfaceVariant
-
           NavigationBar(
-            containerColor = barBg,
-            contentColor = barContent,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             windowInsets = WindowInsets.navigationBars,
           ) {
             PrimaryDestinations.forEach { dest ->
@@ -132,11 +170,11 @@ fun VoraApp(viewModel: VoraViewModel) {
                 },
                 label = { Text(dest.label, maxLines = 1) },
                 colors = NavigationBarItemDefaults.colors(
-                  selectedIconColor = if (isFullScreenDarkFeed) Color.Black else MaterialTheme.colorScheme.onSecondaryContainer,
-                  selectedTextColor = barContent,
-                  indicatorColor = if (isFullScreenDarkFeed) Color.White else MaterialTheme.colorScheme.secondaryContainer,
-                  unselectedIconColor = barMuted,
-                  unselectedTextColor = barMuted,
+                  selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                  selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                  indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+                  unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                  unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 ),
                 modifier = Modifier.testTag(dest.testTag),
               )
@@ -201,6 +239,9 @@ fun VoraApp(viewModel: VoraViewModel) {
                 onFollow = { viewModel.onFollowClick(it) },
                 onAuthorClick = { viewModel.openCreatorProfile(it) },
                 onOpenAuth = { viewModel.openAuthScreenDirectly() },
+                aiInsightState = geminiInsightState,
+                onAiInsight = { post -> viewModel.generatePostInsight(post) },
+                onDismissAiInsight = { viewModel.clearGeminiInsight() },
               )
             }
 
@@ -245,7 +286,7 @@ fun VoraApp(viewModel: VoraViewModel) {
                   onChangeTheme = { viewModel.setThemeMode(it) },
                   onFollowClick = { viewModel.onFollowClick(targetProfile.id) },
                   onBlockCreator = { viewModel.blockCreator(targetProfile) },
-                  onSignOut = { viewModel.signOut() },
+                  onSignOut = handleSignOut,
                   onSaveProfile = { name, bio, details, website, location, status ->
                     viewModel.updateMyProfile(name, bio, details, website, location, status)
                   },
@@ -258,6 +299,9 @@ fun VoraApp(viewModel: VoraViewModel) {
                 CreatePostScreen(
                   currentUser = me,
                   creators = state.creators,
+                  geminiDraftState = geminiDraftState,
+                  onGenerateAiDraft = { hint, uri -> viewModel.generateCaptionDraft(context, hint, uri) },
+                  onClearAiDraft = { viewModel.clearGeminiDraft() },
                   onBack = { viewModel.navigateBack() },
                   onPublish = { desc, audio, uri, privacy, tags, cat ->
                     viewModel.createPost(desc, audio, uri, privacy, tags, cat)
@@ -281,26 +325,23 @@ fun VoraApp(viewModel: VoraViewModel) {
               SettingsScreen(
                 themeMode = state.themeMode,
                 blockedUsers = state.blockedUsers,
-                isSupabaseConfigured = state.isSupabaseConfigured,
                 isSignedIn = state.isSignedIn,
                 onBack = { viewModel.navigateBack() },
                 onThemeModeChange = { viewModel.setThemeMode(it) },
                 onUnblock = { viewModel.unblockCreator(it) },
-                onSignOut = { viewModel.signOut() },
+                onSignOut = handleSignOut,
               )
             }
 
             AppRoute.AUTH -> {
               AuthScreen(
-                isSupabaseConfigured = state.isSupabaseConfigured,
                 isLoading = state.authLoading,
                 errorMessage = state.authError,
                 onBack = { viewModel.navigateBack() },
-                onSubmitEmail = { email, password, isSignUp, displayName, username ->
-                  viewModel.submitEmailAuth(email, password, isSignUp, displayName, username)
-                },
-                onGoogleIdToken = { viewModel.submitGoogleIdToken(it) },
-                onGoogleError = { viewModel.reportAuthError(it) },
+                onStartLoading = { viewModel.setAuthLoading(true) },
+                onAuthSuccess = { user -> viewModel.onFirebaseSignedIn(user) },
+                onAuthCancelled = { viewModel.setAuthLoading(false) },
+                onAuthError = { msg -> viewModel.reportAuthError(msg) },
               )
             }
           }
@@ -309,7 +350,6 @@ fun VoraApp(viewModel: VoraViewModel) {
     }
   }
 
-  // Strict pop-up menu prompting sign-up/log-in when guest attempts restricted actions/tabs
   if (state.authGateVisible) {
     AuthGateDialog(
       reason = state.authGateReason,

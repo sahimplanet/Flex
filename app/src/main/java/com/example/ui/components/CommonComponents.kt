@@ -199,7 +199,7 @@ fun AuthGateDialog(
         }
         Spacer(modifier = Modifier.height(16.dp))
         Text(
-          text = "Join Vora to continue",
+          text = "Join Flex to continue",
           style = MaterialTheme.typography.headlineMedium,
           color = MaterialTheme.colorScheme.onSurface,
           textAlign = TextAlign.Center,

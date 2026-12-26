@@ -197,7 +197,7 @@ fun ProfileScreen(
             IconButton(onClick = {
               val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(android.content.Intent.EXTRA_TEXT, "Check out @${profile.username} on Vora!")
+                putExtra(android.content.Intent.EXTRA_TEXT, "Check out @${profile.username} on Flex!")
               }
               shareCtx.startActivity(android.content.Intent.createChooser(sendIntent, "Share profile"))
             }) {
