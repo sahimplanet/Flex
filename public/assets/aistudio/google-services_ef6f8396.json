@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "589059776226",
+    "project_id": "flex-cc26c",
+    "storage_bucket": "flex-cc26c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:589059776226:android:e756adb410b0e79f9e48bb",
+        "android_client_info": {
+          "package_name": "com.aistudio.vora.xkmqzn"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDLB2el1wUq9IfmP1Vw9TSfDt4JCWXsO2M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

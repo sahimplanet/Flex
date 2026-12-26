@@ -167,11 +167,11 @@ fun SettingsScreen(
             )
             Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = "Firebase & Gemini AI connected",
+                text = "Cloud sync & AI ready",
                 style = MaterialTheme.typography.titleMedium,
               )
               Text(
-                text = "Flex syncs posts and profiles with Firestore and powers drafts and insights with Gemini via Firebase AI Logic.",
+                text = "Flex syncs posts and profiles in real time and powers drafts and insights with Gemini.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )

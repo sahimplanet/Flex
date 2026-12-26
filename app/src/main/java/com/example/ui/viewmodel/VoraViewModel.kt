@@ -186,7 +186,8 @@ class VoraViewModel(private val repo: VoraRepository) : ViewModel() {
         _snackbar.value = "Signed in as ${profile.displayName}"
       }.onFailure { err ->
         lastSyncedUid = null
-        _authError.value = err.message ?: "Failed to sync profile with Firebase."
+        Log.e("VoraViewModel", "Profile sync failed", err)
+        _authError.value = sanitizeUserMessage(err.message, "Couldn't sync your profile. Please try again.")
       }
     }
   }
@@ -219,7 +220,7 @@ class VoraViewModel(private val repo: VoraRepository) : ViewModel() {
       } catch (e: Exception) {
         Log.e("VoraViewModel", "Gemini draft failed", e)
         _geminiDraftState.value = GeminiDraftUiState.Error(
-          e.localizedMessage ?: "Couldn't generate caption draft.",
+          sanitizeUserMessage(e.localizedMessage, "Couldn't generate caption draft. Please try again."),
         )
       }
     }
@@ -255,7 +256,7 @@ class VoraViewModel(private val repo: VoraRepository) : ViewModel() {
         Log.e("VoraViewModel", "Gemini insight failed", e)
         _geminiInsightState.value = GeminiInsightUiState.Error(
           post.id,
-          e.localizedMessage ?: "Couldn't generate AI insight.",
+          sanitizeUserMessage(e.localizedMessage, "Couldn't generate AI insight. Please try again."),
         )
       }
     }
@@ -271,7 +272,18 @@ class VoraViewModel(private val repo: VoraRepository) : ViewModel() {
 
   fun reportAuthError(message: String) {
     _authLoading.value = false
-    _authError.value = message
+    _authError.value = sanitizeUserMessage(message, "Sign in failed. Please try again.")
+  }
+
+  private fun sanitizeUserMessage(raw: String?, fallback: String): String {
+    val msg = raw?.trim().orEmpty()
+    if (msg.isEmpty()) return fallback
+    val lower = msg.lowercase()
+    return if ("firebase" in lower || "firestore" in lower || "app check" in lower || "google-services" in lower) {
+      fallback
+    } else {
+      msg
+    }
   }
 
   fun navigateTo(route: AppRoute) {

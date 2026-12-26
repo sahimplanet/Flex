@@ -5,5 +5,5 @@ package com.example.core
  * Increment by 00.96 on every pushed change starting from v. 00.00.
  */
 object AppVersion {
-  const val CURRENT = "v. 02.88"
+  const val CURRENT = "v. 03.84"
 }

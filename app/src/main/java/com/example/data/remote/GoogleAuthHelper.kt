@@ -122,7 +122,13 @@ fun onGoogleSignInClicked(
       throw e
     } catch (e: Exception) {
       Log.e("Auth", "Google Sign-In failed", e)
-      onAuthError(e.localizedMessage ?: "Sign in failed. Please try again.")
+      val raw = e.localizedMessage?.trim().orEmpty()
+      val safeMsg = if (raw.isEmpty() || raw.contains("firebase", ignoreCase = true)) {
+        "Sign in failed. Please try again."
+      } else {
+        raw
+      }
+      onAuthError(safeMsg)
     }
   }
 }

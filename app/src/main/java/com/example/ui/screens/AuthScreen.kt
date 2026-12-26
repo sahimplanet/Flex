@@ -109,7 +109,7 @@ fun AuthScreen(
             modifier = Modifier.size(14.dp),
           )
           Text(
-            text = "Firebase Connected",
+            text = "Cloud Sync Ready",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSecondaryContainer,
           )
@@ -127,7 +127,7 @@ fun AuthScreen(
     )
     Spacer(modifier = Modifier.height(10.dp))
     Text(
-      text = "Share posts on the X-style timeline, invite collaborators, control your privacy, and manage creator earnings—synced with Firebase.",
+      text = "Share posts on the X-style timeline, invite collaborators, control your privacy, and manage creator earnings—synced in real time.",
       style = MaterialTheme.typography.bodyLarge,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
       textAlign = TextAlign.Center,
