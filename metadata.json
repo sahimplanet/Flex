@@ -1,0 +1,6 @@
+{
+  "name": "Vora",
+  "description": "Social media app for visual posts, shorts, creator collaborations, privacy-controlled feeds, and creator monetization backed by Supabase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

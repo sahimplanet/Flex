@@ -1,0 +1,471 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.example.data.model.AudiencePrivacy
+import com.example.data.model.CommentItem
+import com.example.data.model.PostItem
+import com.example.ui.components.CreatorAvatar
+import com.example.ui.components.PostFeedCard
+import com.example.ui.components.PostMediaImage
+import com.example.ui.components.VersionFooter
+import com.example.ui.theme.VoraCyan
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FeedScreen(
+  posts: List<PostItem>,
+  isFollowingFeed: Boolean,
+  isSignedIn: Boolean,
+  activeCommentsPostId: String?,
+  comments: List<CommentItem>,
+  searchSheetVisible: Boolean,
+  searchQuery: String,
+  onToggleFeedTab: (Boolean) -> Unit,
+  onAddPostClick: () -> Unit,
+  onSearchClick: () -> Unit,
+  onSearchDismiss: () -> Unit,
+  onSearchQueryChange: (String) -> Unit,
+  onLike: (String) -> Unit,
+  onComment: (String) -> Unit,
+  onDismissComments: () -> Unit,
+  onSendComment: (String, String) -> Unit,
+  onBookmark: (String) -> Unit,
+  onShare: (String) -> Unit,
+  onRepost: (String) -> Unit,
+  onFollow: (String) -> Unit,
+  onAuthorClick: (String) -> Unit,
+  onOpenAuth: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val filteredPosts = remember(posts, isFollowingFeed, isSignedIn) {
+    val visible = posts.filter { post ->
+      when (post.privacy) {
+        AudiencePrivacy.ANYONE -> true
+        AudiencePrivacy.FOLLOWED -> isSignedIn && post.isFollowingAuthor
+        AudiencePrivacy.FRIENDS -> isSignedIn
+        AudiencePrivacy.SUBSCRIBED -> isSignedIn
+      }
+    }
+    if (isFollowingFeed) visible.filter { it.isFollowingAuthor }.ifEmpty { visible }
+    else visible
+  }
+
+  Box(
+    modifier = modifier
+      .fillMaxSize()
+      .background(Color.Black),
+  ) {
+    if (filteredPosts.isEmpty()) {
+      Column(
+        modifier = Modifier
+          .fillMaxSize()
+          .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Explore,
+          contentDescription = "Empty feed",
+          tint = Color.White.copy(alpha = 0.6f),
+          modifier = Modifier.size(56.dp),
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+          text = "No posts to show yet",
+          style = MaterialTheme.typography.titleLarge,
+          color = Color.White,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+          text = "Follow creators or tap + at the top left to share your first post.",
+          style = MaterialTheme.typography.bodyMedium,
+          color = Color.White.copy(alpha = 0.72f),
+          textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(24.dp))
+        VersionFooter(lightOnDark = true)
+      }
+    } else {
+      val pagerState = rememberPagerState(pageCount = { filteredPosts.size })
+      VerticalPager(
+        state = pagerState,
+        modifier = Modifier
+          .fillMaxSize()
+          .testTag("feed_vertical_pager"),
+      ) { page ->
+        val post = filteredPosts[page]
+        PostFeedCard(
+          post = post,
+          onLike = { onLike(post.id) },
+          onComment = { onComment(post.id) },
+          onBookmark = { onBookmark(post.id) },
+          onShare = { onShare(post.id) },
+          onRepost = { onRepost(post.id) },
+          onFollow = { onFollow(post.authorId) },
+          onAuthorClick = { onAuthorClick(post.authorId) },
+        )
+      }
+    }
+
+    // Top overlay navigation bar: + (top-left), Following | Home (center), Search (top-right)
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .windowInsetsPadding(WindowInsets.statusBars)
+        .padding(horizontal = 10.dp, vertical = 8.dp)
+        .align(Alignment.TopCenter),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      // Plus icon strictly at top-left corner per user request
+      IconButton(
+        onClick = onAddPostClick,
+        modifier = Modifier
+          .clip(CircleShape)
+          .background(Color.Black.copy(alpha = 0.35f))
+          .testTag("top_left_add_post_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Add,
+          contentDescription = "Create post",
+          tint = Color.White,
+          modifier = Modifier.size(28.dp),
+        )
+      }
+
+      // Following | Home switch tabs
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        FeedTabPill(
+          label = "Following",
+          selected = isFollowingFeed,
+          testTag = "top_tab_following",
+          onClick = { onToggleFeedTab(true) },
+        )
+        FeedTabPill(
+          label = "Home",
+          selected = !isFollowingFeed,
+          testTag = "top_tab_home",
+          onClick = { onToggleFeedTab(false) },
+        )
+      }
+
+      // Search icon matching Image 1 top-right
+      IconButton(
+        onClick = onSearchClick,
+        modifier = Modifier
+          .clip(CircleShape)
+          .background(Color.Black.copy(alpha = 0.35f))
+          .testTag("feed_search_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Search,
+          contentDescription = "Search posts and creators",
+          tint = Color.White,
+          modifier = Modifier.size(26.dp),
+        )
+      }
+    }
+
+    // Subtle guest indicator chip under top-left if browsing logged out
+    if (!isSignedIn) {
+      Surface(
+        shape = RoundedCornerShape(50),
+        color = Color.Black.copy(alpha = 0.45f),
+        modifier = Modifier
+          .align(Alignment.TopCenter)
+          .windowInsetsPadding(WindowInsets.statusBars)
+          .padding(top = 60.dp)
+          .clip(RoundedCornerShape(50))
+          .clickable(onClick = onOpenAuth)
+          .testTag("guest_signin_banner"),
+      ) {
+        Text(
+          text = "Viewing mode · Tap to Sign up / Log in",
+          style = MaterialTheme.typography.labelSmall,
+          color = Color.White.copy(alpha = 0.92f),
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+      }
+    }
+  }
+
+  // Comments modal bottom sheet
+  if (activeCommentsPostId != null) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var commentDraft by remember { mutableStateOf("") }
+    ModalBottomSheet(
+      onDismissRequest = onDismissComments,
+      sheetState = sheetState,
+      containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .imePadding()
+          .padding(horizontal = 16.dp),
+      ) {
+        Text(
+          text = "Comments (${comments.size})",
+          style = MaterialTheme.typography.titleLarge,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        if (comments.isEmpty()) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(vertical = 28.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(
+              text = "Be the first to start the conversation.",
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        } else {
+          LazyColumn(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(260.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            items(comments, key = { it.id }) { item ->
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top,
+              ) {
+                CreatorAvatar(displayName = item.authorName, size = 34.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = "@${item.authorUsername}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  Text(
+                    text = item.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+            }
+          }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedTextField(
+            value = commentDraft,
+            onValueChange = { commentDraft = it },
+            placeholder = { Text("Add a comment…") },
+            singleLine = true,
+            shape = RoundedCornerShape(50),
+            modifier = Modifier
+              .weight(1f)
+              .testTag("comment_input_field"),
+          )
+          IconButton(
+            onClick = {
+              if (commentDraft.isNotBlank()) {
+                onSendComment(activeCommentsPostId, commentDraft)
+                commentDraft = ""
+              }
+            },
+            modifier = Modifier.testTag("send_comment_button"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Rounded.Send,
+              contentDescription = "Send comment",
+              tint = VoraCyan,
+            )
+          }
+        }
+        VersionFooter()
+      }
+    }
+  }
+
+  // Search modal bottom sheet
+  if (searchSheetVisible) {
+    ModalBottomSheet(
+      onDismissRequest = onSearchDismiss,
+      containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+      val matches = remember(posts, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) posts.take(6)
+        else posts.filter {
+          it.description.lowercase().contains(q) ||
+            it.authorUsername.lowercase().contains(q) ||
+            it.authorName.lowercase().contains(q) ||
+            it.collabTags.any { tag -> tag.lowercase().contains(q) }
+        }
+      }
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp),
+      ) {
+        OutlinedTextField(
+          value = searchQuery,
+          onValueChange = onSearchQueryChange,
+          placeholder = { Text("Search posts, @creators, collab tags") },
+          leadingIcon = { Icon(Icons.Rounded.Search, null) },
+          trailingIcon = {
+            if (searchQuery.isNotEmpty()) {
+              IconButton(onClick = { onSearchQueryChange("") }) {
+                Icon(Icons.Rounded.Close, "Clear search")
+              }
+            }
+          },
+          singleLine = true,
+          shape = RoundedCornerShape(50),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("search_posts_input"),
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        LazyColumn(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(300.dp),
+          contentPadding = PaddingValues(bottom = 12.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          items(matches, key = { it.id }) { post ->
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable {
+                  onSearchDismiss()
+                  onAuthorClick(post.authorId)
+                }
+                .padding(8.dp),
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              PostMediaImage(
+                mediaResName = post.mediaResName,
+                mediaUri = post.mediaUri,
+                contentDescription = post.description,
+                modifier = Modifier
+                  .size(56.dp)
+                  .clip(RoundedCornerShape(10.dp)),
+              )
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = "@${post.authorUsername}",
+                  style = MaterialTheme.typography.titleMedium,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                  text = post.description,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 2,
+                )
+              }
+            }
+          }
+        }
+        VersionFooter()
+      }
+    }
+  }
+}
+
+@Composable
+private fun FeedTabPill(
+  label: String,
+  selected: Boolean,
+  testTag: String,
+  onClick: () -> Unit,
+) {
+  Column(
+    modifier = Modifier
+      .clip(RoundedCornerShape(50))
+      .clickable(onClick = onClick)
+      .padding(horizontal = 8.dp, vertical = 10.dp)
+      .testTag(testTag),
+    horizontalAlignment = Alignment.CenterHorizontally,
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.titleMedium.copy(
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+      ),
+      color = if (selected) Color.White else Color.White.copy(alpha = 0.7f),
+    )
+    Spacer(modifier = Modifier.height(3.dp))
+    Box(
+      modifier = Modifier
+        .width(if (selected) 24.dp else 0.dp)
+        .height(2.5.dp)
+        .clip(RoundedCornerShape(50))
+        .background(Color.White),
+    )
+  }
+}
